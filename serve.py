@@ -23,7 +23,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 # Columns this tool reads or writes. If a Buckets update changes them, stop.
 REQUIRED = {
-    "account": {"id", "name", "closed", "offbudget"},
+    "account": {"id", "name", "closed", "offbudget", "kind"},
     "account_transaction": {"id", "posted", "account_id", "amount", "memo", "payee", "general_cat"},
     "bucket": {"id", "name", "kicked", "group_id", "ranking"},
     "bucket_group": {"id", "name", "ranking"},
@@ -96,7 +96,7 @@ def same_key(payee: str, memo: str) -> str:
 UNCAT = """
     FROM account_transaction t JOIN account a ON a.id = t.account_id
     WHERE COALESCE(t.general_cat, '') = ''
-      AND COALESCE(a.offbudget, 0) = 0
+      AND COALESCE(a.offbudget, 0) = 0 AND COALESCE(a.kind, '') != 'offbudget'  -- Buckets uses kind now
       AND t.id NOT IN (SELECT account_trans_id FROM bucket_transaction
                        WHERE account_trans_id IS NOT NULL)  -- built once; no index on that column
 """
