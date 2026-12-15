@@ -73,23 +73,32 @@ def check_schema(db: sqlite3.Connection) -> None:
         if missing := cols - have:
             die(f"{table} is missing {sorted(missing)} — Buckets schema changed; not touching it")
 
-NOISE = re.compile(r"^(sq|tst|sp|pp|paypal|pos|debit|card|purchase|ach|the)$")
+# Words that say nothing about the vendor: processors, wallets, places, filler.
+NOISE = set("""sq tst sp pp paypal pos debit card purchase ach the inc llc co com www us usa
+    online austin tx texas""".split())
+WALLET = re.compile(r"(google|apple|samsung)\s*pay", re.I)
+AMT_MIN = 3        # same vendor + same exact amount + same bucket this many times = a price trend
 
-def vendor_key(payee: str, memo: str) -> str:
-    """'SQ *BLUE BOTTLE #1234 OAKLAND CA' → 'blue bottle'."""
-    words = re.findall(r"[a-z]+", (payee or memo or "").lower().replace("'", ""))
-    words = [w for w in words if len(w) > 1 and not NOISE.match(w)]
-    return " ".join(words[:2])
+def vendor_tokens(payee: str, memo: str) -> frozenset:
+    """'Blue Bottle Coffee Austin Tx' → {blue, bottle, coffee};
+    'Bottle Coffee Austin Txgoogle Pay' → {bottle, coffee}."""
+    text = WALLET.sub(" ", payee or memo or "").lower().replace("'", "")
+    return frozenset(w for w in re.findall(r"[a-z]+", text) if len(w) > 1 and w not in NOISE)
+
+def similar(a: frozenset, b: frozenset) -> bool:
+    """Most of the shorter name's words appear in the longer one."""
+    return len(a & b) / min(len(a), len(b)) >= 0.6
 
 def same_key(payee: str, memo: str) -> str:
-    """Stricter than vendor_key: same payee and memo, ignoring digits/punctuation."""
+    """Stricter than vendor_tokens: same payee and memo, ignoring digits/punctuation."""
     return re.sub(r"[^a-z|]", "", f"{payee}|{memo}".lower())
 
 UNCAT = """
     FROM account_transaction t JOIN account a ON a.id = t.account_id
     WHERE COALESCE(t.general_cat, '') = ''
       AND COALESCE(a.offbudget, 0) = 0
-      AND NOT EXISTS (SELECT 1 FROM bucket_transaction b WHERE b.account_trans_id = t.id)
+      AND t.id NOT IN (SELECT account_trans_id FROM bucket_transaction
+                       WHERE account_trans_id IS NOT NULL)  -- built once; no index on that column
 """
 
 class Store:
@@ -110,37 +119,96 @@ class Store:
         finally:
             c.close()                # an unfinished BEGIN is rolled back here
 
-    def history(self, c) -> dict:
-        """vendor key → Counter(bucket_id → times used)."""
+    def history(self, c) -> tuple:
+        """vendor tokens → Counter((amount, bucket_id) → times), a word → token-sets index,
+        and vendor tokens → past notes [{id, date, amount, buckets, note}]."""
         hist: dict = defaultdict(Counter)
         for r in c.execute("""
-                SELECT t.payee, t.memo, b.bucket_id FROM bucket_transaction b
+                SELECT t.payee, t.memo, t.amount, b.bucket_id FROM bucket_transaction b
                 JOIN account_transaction t ON t.id = b.account_trans_id
                 JOIN bucket k ON k.id = b.bucket_id WHERE COALESCE(k.kicked, 0) = 0"""):
-            hist[vendor_key(r["payee"], r["memo"])][r["bucket_id"]] += 1
-        for r in c.execute("SELECT payee, memo FROM account_transaction WHERE general_cat = 'transfer'"):
-            hist[vendor_key(r["payee"], r["memo"])]["__transfer__"] += 1
-        hist.pop("", None)
-        return hist
+            hist[vendor_tokens(r["payee"], r["memo"])][(r["amount"], r["bucket_id"])] += 1
+        for r in c.execute("SELECT payee, memo, amount FROM account_transaction WHERE general_cat = 'transfer'"):
+            hist[vendor_tokens(r["payee"], r["memo"])][(r["amount"], "__transfer__")] += 1
+        # One pass over bucket rows (no index on account_trans_id, so no per-txn subqueries).
+        bks_of, bnotes_of = defaultdict(list), defaultdict(list)
+        for r in c.execute("SELECT account_trans_id, bucket_id, notes FROM bucket_transaction "
+                           "WHERE account_trans_id IS NOT NULL"):
+            bks_of[r[0]].append(r[1])
+            if r[2]:
+                bnotes_of[r[0]].append(r[2])
+        notes: dict = defaultdict(list)
+        for r in c.execute("SELECT id, payee, memo, substr(posted,1,10) AS date, amount, general_cat, "
+                           "COALESCE(notes,'') AS notes FROM account_transaction"):
+            note = " · ".join(x for x in [r["notes"].strip(), *bnotes_of.get(r["id"], ())] if x)
+            if note:
+                bks = bks_of.get(r["id"]) or (["__transfer__"] if r["general_cat"] == "transfer" else [])
+                notes[vendor_tokens(r["payee"], r["memo"])].append(
+                    {"id": r["id"], "date": r["date"], "amount": r["amount"], "buckets": bks, "note": note})
+        hist.pop(frozenset(), None)
+        notes.pop(frozenset(), None)
+        self.notes = notes
+        index: dict = defaultdict(set)
+        for toks in notes:                       # vendors that only have notes are findable too
+            hist.setdefault(toks, Counter())
+        for toks in hist:
+            for w in toks:
+                index[w].add(toks)
+        return hist, index
+
+    @staticmethod
+    def suggest(hist: dict, index: dict, toks: frozenset, amount: int) -> list:
+        """Buckets ranked by how often similar vendors went there; a bucket with a consistent
+        price trend for this exact amount (see below) ranks first."""
+        by_bucket, at_amt = Counter(), Counter()
+        for h in {h for w in toks for h in index.get(w, ())}:
+            if similar(toks, h):
+                for (amt, b), n in hist[h].items():
+                    by_bucket[b] += n
+                    if amt == amount:
+                        at_amt[b] += n
+        # A price "trend": ≥ AMT_MIN at this exact amount went to one bucket, and that bucket
+        # got most (≥ 2/3) of this vendor's transactions at this amount. Else vendor-only.
+        total_at = sum(at_amt.values())
+        trend = {b for b, n in at_amt.items() if n >= AMT_MIN and n * 3 >= total_at * 2}
+        ranked = sorted(by_bucket, key=lambda b: (b in trend, by_bucket[b]), reverse=True)
+        return [{"id": b, "n": by_bucket[b], "amt": at_amt[b] if b in trend else 0} for b in ranked[:5]]
+
+    def past_notes(self, index: dict, toks: frozenset, txn_id: str, limit: int = 10) -> list:
+        """Notes on other transactions from similar vendors, newest first."""
+        out = [n for h in {h for w in toks for h in index.get(w, ())} if similar(toks, h)
+               for n in self.notes.get(h, ()) if n["id"] != txn_id]
+        return sorted(out, key=lambda n: n["date"], reverse=True)[:limit]
 
     def state(self) -> dict:
         with self.lock, self.conn() as c:
             buckets = [dict(r) for r in c.execute("""
-                SELECT b.id, b.name, COALESCE(g.name, '') AS grp, COALESCE(b.notes, '') AS notes FROM bucket b
+                SELECT b.id, b.name, COALESCE(g.name, '') AS grp, COALESCE(b.notes, '') AS notes,
+                       COALESCE(u.n, 0) AS uses
+                FROM bucket b
                 LEFT JOIN bucket_group g ON g.id = b.group_id
+                LEFT JOIN (SELECT bucket_id, COUNT(*) AS n FROM bucket_transaction
+                           WHERE account_trans_id IS NOT NULL GROUP BY bucket_id) u ON u.bucket_id = b.id
                 WHERE COALESCE(b.kicked, 0) = 0
                 ORDER BY g.ranking, g.name, b.ranking, b.name""")]
-            hist = self.history(c)
+            hist, index = self.history(c)
             queue = []
             for r in c.execute("SELECT t.id, substr(t.posted,1,10) AS date, t.payee, t.memo, "
                                "COALESCE(t.notes, '') AS notes, "
                                "t.amount, a.name AS account " + UNCAT + " ORDER BY substr(t.posted,1,7) DESC, t.posted ASC"):  # newest month first, oldest→newest within it
-                h = hist.get(vendor_key(r["payee"], r["memo"]), Counter())
-                queue.append({**dict(r), "same": same_key(r["payee"], r["memo"]), "suggest": [
-                    {"id": b, "n": n} for b, n in h.most_common(5)]})
+                toks = vendor_tokens(r["payee"], r["memo"])
+                queue.append({**dict(r), "same": same_key(r["payee"], r["memo"]),
+                              "suggest": self.suggest(hist, index, toks, r["amount"]),
+                              "past": self.past_notes(index, toks, r["id"])})
             same = Counter(t["same"] for t in queue)
+            # Skipped = has a 'skip' row in the undo log; order by most recent skip.
+            skipped = dict(c.execute("SELECT txn_id, MAX(rowid) FROM categorize_undo "
+                                     "WHERE kind = 'skip' GROUP BY txn_id").fetchall())
             for t in queue:
                 t["like"] = same[t.pop("same")]
+                t["skipped"] = t["id"] in skipped
+            # Skipped ones go last, least recently skipped first, so skipping cycles through them.
+            queue.sort(key=lambda t: (t["skipped"], skipped.get(t["id"], 0)))
             return {"file": os.path.basename(self.path), "buckets": buckets,
                     "queue": queue,
                     "undo": c.execute("SELECT COUNT(DISTINCT batch) FROM categorize_undo").fetchone()[0]}
@@ -199,26 +267,41 @@ class Store:
                 picks.append((t["id"], s[0]["id"]))
         return self.assign_many(picks)
 
+    def skip(self, txn_id: str) -> None:
+        """Log a skip in categorize_undo (moves it to the end of the queue across reloads)."""
+        with self.lock, self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not self._uncat(c, txn_id):
+                c.execute("ROLLBACK"); raise ValueError("transaction is not uncategorized")
+            n = c.execute("SELECT COALESCE(MAX(batch), 0) + 1 FROM categorize_undo").fetchone()[0]
+            c.execute("INSERT INTO categorize_undo (batch, kind, txn_id) VALUES (?, 'skip', ?)", (n, txn_id))
+            c.execute("COMMIT")
+
     def set_note(self, txn_id: str, notes: str) -> None:
         with self.lock, self.conn() as c:
             if c.execute("UPDATE account_transaction SET notes = ? WHERE id = ?",
                          (notes, txn_id)).rowcount != 1:
                 raise ValueError("unknown transaction")
 
-    def pop_undo(self) -> None:
+    def pop_undo(self) -> list:
+        """Reverse the newest batch; returns its transaction ids so the page can show them."""
         with self.lock, self.conn() as c:
             c.execute("BEGIN IMMEDIATE")
             n = c.execute("SELECT MAX(batch) FROM categorize_undo").fetchone()[0]
             if n is None:
                 c.execute("ROLLBACK"); raise ValueError("nothing to undo")
-            for r in c.execute("SELECT kind, txn_id, bt_id FROM categorize_undo WHERE batch = ?", (n,)).fetchall():
-                if r["kind"] == "transfer":
+            rows = c.execute("SELECT kind, txn_id, bt_id FROM categorize_undo WHERE batch = ?", (n,)).fetchall()
+            for r in rows:
+                if r["kind"] == "skip":
+                    pass                        # deleting its undo row (below) un-skips it
+                elif r["kind"] == "transfer":
                     c.execute("UPDATE account_transaction SET general_cat = '' "
                               "WHERE id = ? AND general_cat = 'transfer'", (r["txn_id"],))
                 else:
                     c.execute("DELETE FROM bucket_transaction WHERE id = ?", (r["bt_id"],))
             c.execute("DELETE FROM categorize_undo WHERE batch = ?", (n,))
             c.execute("COMMIT")
+            return [r["txn_id"] for r in rows]
 
 def open_live(src: str) -> Store:
     """Safety checks, back up src next to itself, and return a Store that writes to src."""
@@ -282,10 +365,12 @@ def make_handler(lazy: Lazy, webdir: str):
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if self.path == "/api/assign":
                     out = {"n": lazy.get(True).assign(body["txn"], body["bucket"], bool(body.get("like")))}
+                elif self.path == "/api/skip":
+                    lazy.get(True).skip(body["txn"]); out = {}
                 elif self.path == "/api/note":
                     lazy.get(True).set_note(body["txn"], str(body["notes"])); out = {}
                 elif self.path == "/api/undo":
-                    lazy.get(True).pop_undo(); out = {}
+                    out = {"txns": lazy.get(True).pop_undo()}
                 elif self.path == "/api/auto":
                     out = {"n": lazy.get(True).auto(int(body.get("min", 3)))}
                 else:

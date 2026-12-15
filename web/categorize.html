@@ -41,6 +41,11 @@
            border-radius:8px; border:1px dashed var(--line); background:transparent; color:var(--fg); }
   #notes:focus { border-style:solid; outline:none; border-color:var(--mut); }
   .bn { display:block; font-size:12px; color:var(--mut); margin-top:2px; }
+  .info { font-size:13px; padding:1px 8px; border-radius:999px; vertical-align:3px; }
+  #past { margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg); font-size:14px;
+          display:flex; flex-direction:column; gap:8px; }
+  #past[hidden] { display:none; }
+  .pn .pm { display:block; color:var(--mut); font-size:12px; }
   .like { display:block; margin-top:14px; font-size:13px; }
   .none { color:var(--mut); font-size:13px; margin-top:14px; }
   .row { display:flex; gap:8px; margin-top:14px; }
@@ -66,7 +71,7 @@
   <button id="undo" title="Undo (z)">Undo</button>
 </header>
 <div id="stage"></div>
-<div class="hint">→ / Enter accept top · ← skip · ↑ transfer · 1–5 pick · / search · n note · a all-like-this · z undo<br>
+<div class="hint">→ / Enter accept top · ← skip · ↑ transfer · 1–5 pick · / search · n note · i past notes · a all-like-this · z undo<br>
   On a phone: swipe right ✓ / left ✕ / up transfer.</div>
 <div id="toast"></div>
 
@@ -92,8 +97,7 @@ async function api(path, body) {
   return j;
 }
 
-async function load() {
-  const keep = S.queue[pos]?.id;
+async function load(keep = S.queue[pos]?.id) {   // stay on `keep` after reloading
   try { S = await api("/api/state"); }
   catch (e) {
     $("#stage").innerHTML = `<div class="done">${esc(e.message)}<br><br><button onclick="load()">Retry</button></div>`;
@@ -108,19 +112,21 @@ function render() {
   const t0 = S.queue[pos], mo = t0?.date.slice(0, 7);
   const inMonth = mo ? S.queue.filter((x) => x.date.startsWith(mo)).length : 0;
   const moName = mo ? new Date(mo + "-15").toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "";
-  $("#count").textContent = mo ? ` ${moName}: ${inMonth} left · ${S.queue.length} total` : " 0 left";
+  const nSkip = S.queue.filter((x) => x.skipped).length;
+  $("#count").textContent = mo ? ` ${moName}: ${inMonth} left · ${S.queue.length} total${nSkip ? ` (${nSkip} skipped)` : ""}` : " 0 left";
   $("#count").title = S.file;
   $("#undo").disabled = !S.undo;
   const t = S.queue[pos];
   if (!t) { $("#stage").innerHTML = `<div class="done">All caught up.<br>Open the copy in Buckets to check it.</div>`; return; }
   const sug = t.suggest.map((s, i) => `
     <button class="sug${i === 0 ? " top" : ""}" data-b="${esc(s.id)}">
-      <span class="k">${i + 1}</span><span>${bhtml(s.id)}</span><span class="n">${s.n}×</span></button>`).join("");
+      <span class="k">${i + 1}</span><span>${bhtml(s.id)}</span><span class="n">${s.amt ? `<b>${s.amt}× this amt</b> · ` : ""}${s.n}×</span></button>`).join("");
   $("#stage").innerHTML = `
     <div class="card" id="card">
       <div class="stamp" id="stamp"></div>
       <div class="amt ${t.amount > 0 ? "in" : ""}">${money(t.amount)}</div>
-      <div class="who">${esc(t.payee || t.memo || "(no description)")}</div>
+      <div class="who">${esc(t.payee || t.memo || "(no description)")}${t.skipped ? ` <span class="g">skipped</span>` : ""}${t.past.length ? ` <button class="info" id="info" title="Notes on past purchases (i)">ⓘ ${t.past.length}</button>` : ""}</div>
+      <div id="past" hidden>${t.past.map((n) => `<div class="pn"><span class="pm">${esc(n.date)} · ${money(n.amount)}${n.buckets.filter((b) => byId[b] || b === "__transfer__").map((b) => " · " + bhtml(b)).join("")}</span>${esc(n.note)}</div>`).join("")}</div>
       <div class="meta">${esc(t.date)} · ${esc(t.account)}${t.payee && t.memo ? " · " + esc(t.memo) : ""}</div>
       <textarea id="notes" rows="1" placeholder="Add a note…">${esc(t.notes)}</textarea>
       ${sug ? `<div class="sugs">${sug}</div>` : `<div class="none">No history for this vendor — search below.</div>`}
@@ -133,6 +139,7 @@ function render() {
   $("#skip").onclick = skip;
   $("#xfer").onclick = () => assign("__transfer__");
   $("#search").oninput = search;
+  if ($("#info")) $("#info").onclick = () => { $("#past").hidden = !$("#past").hidden; };
   const n = $("#notes");
   const fit = () => { n.style.height = "auto"; n.style.height = n.scrollHeight + 2 + "px"; };
   n.oninput = fit; n.onblur = saveNote; fit();
@@ -150,8 +157,13 @@ function render() {
 
 function search() {
   const q = $("#search").value.trim().toLowerCase();
+  // This card's suggestions first (in suggestion order), then most-used buckets overall.
+  const sug = (S.queue[pos]?.suggest || []).map((s) => s.id);
+  const rank = (b) => (sug.includes(b.id) ? sug.indexOf(b.id) : sug.length + 1);
   $("#results").innerHTML = !q ? "" : S.buckets
-    .filter((b) => (grpOf(b) + " " + b.name).toLowerCase().includes(q)).slice(0, 30)
+    .filter((b) => (grpOf(b) + " " + b.name).toLowerCase().includes(q))
+    .sort((a, b) => rank(a) - rank(b) || b.uses - a.uses || a.name.localeCompare(b.name))
+    .slice(0, 30)
     .map((b) => `<button data-b="${esc(b.id)}">${bhtml(b.id)}${b.notes ? `<span class="bn">${esc(b.notes)}</span>` : ""}</button>`).join("");
   $("#results").querySelectorAll("button").forEach((b) => b.onclick = () => assign(b.dataset.b));
 }
@@ -195,9 +207,16 @@ async function assign(bucket) {
   await load();
 }
 
-function skip() { if (!S.queue.length) return; saveNote(); stamp("skip", "✕ Skip", 1);
+async function skip() {
+  const t = S.queue[pos]; if (!t) return;
+  await saveNote(); stamp("skip", "✕ Skip", 1);
   setTimeout(() => fly(-400, 0), 160);
-  setTimeout(() => { pos = (pos + 1) % S.queue.length; render(); }, 320); }
+  const next = S.queue[pos + 1]?.id;
+  try { await api("/api/skip", { txn: t.id }); }
+  catch (e) { toast("Skip not saved: " + e.message); }
+  await new Promise((r) => setTimeout(r, 160));
+  await load(next);
+}
 
 function swipe(card) {
   const T = 90;                                  // px past which a release acts
@@ -239,6 +258,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowUp") assign("__transfer__");
   else if (/^[1-5]$/.test(e.key) && t.suggest[+e.key - 1]) assign(t.suggest[+e.key - 1].id);
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
+  else if (e.key === "i" && $("#info")) $("#info").click();
   else if (e.key === "n") { e.preventDefault(); $("#notes").focus(); }
   else if (e.key === "z") $("#undo").click();
   else if (e.key === "a" && $("#like")) $("#like").checked = !$("#like").checked;
@@ -246,7 +266,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 $("#undo").onclick = async () => {
-  try { await api("/api/undo", {}); toast("Undone"); pos = 0; await load(); } catch (e) { toast(e.message); }
+  try {
+    const r = await api("/api/undo", {});
+    toast(r.txns.length > 1 ? `Undone (${r.txns.length})` : "Undone");
+    await load(r.txns[0]);                  // jump to the card that came back
+  } catch (e) { toast(e.message); }
 };
 $("#auto").onclick = async () => {
   if (!confirm("Accept every transaction whose vendor went to the same single bucket 3+ times before?")) return;
