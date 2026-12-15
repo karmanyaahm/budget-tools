@@ -20,7 +20,9 @@ and **auto-loads** it — no manual upload. If `FILE` doesn't exist, just open t
 page and **Upload .buckets** (or **Open file (remember)** in Chromium browsers,
 which keeps a handle so you can "Refresh data" / reconnect next visit).
 
-Any static server also works (e.g. `cd web && python3 -m http.server`). The host
+`make` runs `../serve.py`, which also powers the categorizer page
+(`categorize.html`, see the top-level README). For the pie charts alone any static
+server works (e.g. `cd web && python3 -m http.server`). The host
 `*.localhost` resolves to loopback automatically and counts as a secure context,
 so the File System Access API still works.
 
@@ -48,6 +50,7 @@ so the File System Access API still works.
 ## Files
 
 - `index.html`, `css/styles.css`
+- `categorize.html` — swipe categorizer (self-contained; talks to `serve.py`'s `/api/*`)
 - `js/model.js` — metrics, date helpers, `buildGroups`, `scopeKey`
 - `js/db.js` — sql.js load + `fetchBucketTotals`
 - `js/colors.js` — stable color map

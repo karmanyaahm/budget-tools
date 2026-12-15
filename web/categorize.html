@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Categorize</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f4f2; --fg:#1d1d1b; --mut:#6b6b66; --card:#fff;
+          --line:#d9d9d4; --ok:#1f8a4c; --skip:#8a8a84; --xfer:#3563c9; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#ececea; --mut:#9a9a94;
+          --card:#22221f; --line:#3a3a36; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg);
+         display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+  header { width:100%; max-width:560px; padding:12px 16px; display:flex; gap:8px; align-items:center;
+           font-size:13px; color:var(--mut); }
+  header .grow { flex:1; }
+  button { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line);
+           border-radius:8px; padding:6px 10px; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  #stage { position:relative; width:100%; max-width:560px; padding:0 16px; }
+  .card { position:relative; background:var(--card); border:2px solid var(--line); border-radius:16px; padding:20px;
+          touch-action:none; user-select:none; transition:transform .18s, opacity .18s; }
+  .amt { font-size:32px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .amt.in { color:var(--ok); }
+  .who { font-size:20px; margin-top:4px; overflow-wrap:anywhere; }
+  .meta { color:var(--mut); font-size:13px; margin-top:6px; overflow-wrap:anywhere; }
+  .sugs { display:flex; flex-direction:column; gap:6px; margin-top:16px; }
+  .sug { text-align:left; display:flex; gap:8px; align-items:baseline; }
+  .sug .k { color:var(--mut); font-size:12px; width:14px; }
+  .sug .n { margin-left:auto; color:var(--mut); font-size:12px; }
+  .sug.top { border-color:var(--ok); border-width:2px; }
+  #results { touch-action:pan-y; }
+  .stamp { position:absolute; inset:0; border-radius:14px; display:flex; align-items:center;
+           justify-content:center; text-align:center; padding:20px; font-size:26px; font-weight:700;
+           color:#fff; opacity:0; pointer-events:none; overflow-wrap:anywhere; }
+  .stamp.ok { background:rgba(31,138,76,.88); }  .stamp.skip { background:rgba(196,52,52,.88); }
+  .stamp.xfer { background:rgba(53,99,201,.88); }
+  .stamp.dim { background:rgba(120,120,115,.85); }
+  #notes { width:100%; margin-top:10px; font:inherit; font-size:14px; padding:6px 8px; resize:vertical;
+           border-radius:8px; border:1px dashed var(--line); background:transparent; color:var(--fg); }
+  #notes:focus { border-style:solid; outline:none; border-color:var(--mut); }
+  .bn { display:block; font-size:12px; color:var(--mut); margin-top:2px; }
+  .like { display:block; margin-top:14px; font-size:13px; }
+  .none { color:var(--mut); font-size:13px; margin-top:14px; }
+  .row { display:flex; gap:8px; margin-top:14px; }
+  .row button { flex:1; }
+  #search { width:100%; margin-top:14px; font:inherit; padding:8px 10px; border-radius:8px;
+            border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+  #results { max-height:260px; overflow:auto; margin-top:6px; display:flex; flex-direction:column; gap:4px; }
+  #results button { text-align:left; }
+  .g { display:inline-block; font-size:11px; padding:1px 6px; margin-right:4px; border-radius:6px;
+       background:var(--bg); border:1px solid var(--line); color:var(--mut); vertical-align:1px; }
+  .hint { color:var(--mut); font-size:12px; text-align:center; margin:14px 0 24px; }
+  .done { text-align:center; padding:60px 0; color:var(--mut); }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--fg);
+           color:var(--bg); padding:8px 14px; border-radius:8px; font-size:13px; opacity:0;
+           transition:opacity .2s; pointer-events:none; }
+  #toast.on { opacity:.9; }
+</style>
+</head>
+<body>
+<header>
+  <a href="./" style="color:inherit">← Pies</a><span id="count"></span><span class="grow"></span>
+  <button id="auto" title="Accept vendors that always went to one bucket (3+ times)">Auto-accept obvious</button>
+  <button id="undo" title="Undo (z)">Undo</button>
+</header>
+<div id="stage"></div>
+<div class="hint">→ / Enter accept top · ← skip · ↑ transfer · 1–5 pick · / search · n note · a all-like-this · z undo<br>
+  On a phone: swipe right ✓ / left ✕ / up transfer.</div>
+<div id="toast"></div>
+
+<script>
+let S = { buckets: [], queue: [], undo: 0 }, byId = {}, pos = 0;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = (c) => (c < 0 ? "−$" : "+$") + (Math.abs(c) / 100).toLocaleString(undefined, { minimumFractionDigits: 2 });
+const grpOf = (b) => b.grp || "Ungrouped";
+const bname = (id) => id === "__transfer__" ? "↔ Transfer" : (byId[id] ? grpOf(byId[id]) + " › " + byId[id].name : "?");
+// Bucket label with its group shown as a chip in front, for buttons.
+const bhtml = (id) => id === "__transfer__" ? "↔ Transfer" : !byId[id] ? "?" :
+  `<span class="g">${esc(grpOf(byId[id]))}</span> ${esc(byId[id].name)}`;
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on");
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 1600); }
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify(body) } : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+async function load() {
+  const keep = S.queue[pos]?.id;
+  try { S = await api("/api/state"); }
+  catch (e) {
+    $("#stage").innerHTML = `<div class="done">${esc(e.message)}<br><br><button onclick="load()">Retry</button></div>`;
+    return;
+  }
+  byId = Object.fromEntries(S.buckets.map((b) => [b.id, b]));
+  pos = Math.max(0, S.queue.findIndex((t) => t.id === keep));
+  render();
+}
+
+function render() {
+  $("#count").textContent = `${S.queue.length} left · ${S.file}`;
+  $("#undo").disabled = !S.undo;
+  const t = S.queue[pos];
+  if (!t) { $("#stage").innerHTML = `<div class="done">All caught up.<br>Open the copy in Buckets to check it.</div>`; return; }
+  const sug = t.suggest.map((s, i) => `
+    <button class="sug${i === 0 ? " top" : ""}" data-b="${esc(s.id)}">
+      <span class="k">${i + 1}</span><span>${bhtml(s.id)}</span><span class="n">${s.n}×</span></button>`).join("");
+  $("#stage").innerHTML = `
+    <div class="card" id="card">
+      <div class="stamp" id="stamp"></div>
+      <div class="amt ${t.amount > 0 ? "in" : ""}">${money(t.amount)}</div>
+      <div class="who">${esc(t.payee || t.memo || "(no description)")}</div>
+      <div class="meta">${esc(t.date)} · ${esc(t.account)}${t.payee && t.memo ? " · " + esc(t.memo) : ""}</div>
+      <textarea id="notes" rows="1" placeholder="Add a note…">${esc(t.notes)}</textarea>
+      ${sug ? `<div class="sugs">${sug}</div>` : `<div class="none">No history for this vendor — search below.</div>`}
+      ${t.like > 1 ? `<label class="like"><input type="checkbox" id="like"> Apply to all ${t.like} like this (a)</label>` : ""}
+      <div class="row"><button id="skip">← Skip</button><button id="xfer">↑ Transfer</button></div>
+      <input id="search" placeholder="Search buckets…" autocomplete="off">
+      <div id="results"></div>
+    </div>`;
+  $("#stage").querySelectorAll(".sug").forEach((b) => b.onclick = () => assign(b.dataset.b));
+  $("#skip").onclick = skip;
+  $("#xfer").onclick = () => assign("__transfer__");
+  $("#search").oninput = search;
+  const n = $("#notes");
+  const fit = () => { n.style.height = "auto"; n.style.height = n.scrollHeight + 2 + "px"; };
+  n.oninput = fit; n.onblur = saveNote; fit();
+  n.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); n.blur(); }
+    if (e.key === "Escape") { n.value = S.queue[pos].notes; n.blur(); }
+  };
+  $("#search").onkeydown = (e) => {
+    if (e.key === "Enter") { const f = $("#results button"); if (f) assign(f.dataset.b); }
+    if (e.key === "Escape") e.target.blur();
+    e.stopPropagation();
+  };
+  swipe($("#card"));
+}
+
+function search() {
+  const q = $("#search").value.trim().toLowerCase();
+  $("#results").innerHTML = !q ? "" : S.buckets
+    .filter((b) => (grpOf(b) + " " + b.name).toLowerCase().includes(q)).slice(0, 30)
+    .map((b) => `<button data-b="${esc(b.id)}">${bhtml(b.id)}${b.notes ? `<span class="bn">${esc(b.notes)}</span>` : ""}</button>`).join("");
+  $("#results").querySelectorAll("button").forEach((b) => b.onclick = () => assign(b.dataset.b));
+}
+
+// What a swipe in each direction will do, for the overlay.
+function action(dir) {
+  const top = S.queue[pos]?.suggest[0]?.id;
+  return {
+    right: top ? ["ok", "✓ " + bname(top)] : ["dim", "No suggestion — search below"],
+    left:  ["skip", "✕ Skip"],
+    up:    ["xfer", "↑ Transfer"],
+  }[dir];
+}
+function stamp(kind, text, op) {
+  const el = $("#stamp"); if (!el) return;
+  el.className = "stamp " + kind; el.textContent = text; el.style.opacity = op;
+}
+
+function fly(dx, dy) { const c = fly.c = $("#card"); if (c) { c.style.transform = `translate(${dx}px,${dy}px)`; c.style.opacity = 0; } }
+
+// Save the note box if it changed. Called on blur and before moving off a card.
+async function saveNote() {
+  const t = S.queue[pos], el = $("#notes");
+  if (!t || !el || el.value === t.notes) return;
+  try { await api("/api/note", { txn: t.id, notes: el.value }); t.notes = el.value; toast("Note saved"); }
+  catch (e) { toast("Note not saved: " + e.message); }
+}
+
+async function assign(bucket) {
+  const t = S.queue[pos]; if (!t || !bucket) return;
+  await saveNote();
+  const xf = bucket === "__transfer__";
+  stamp(xf ? "xfer" : "ok", xf ? "↑ Transfer" : "✓ " + bname(bucket), 1);
+  await new Promise((r) => setTimeout(r, 160));
+  fly(xf ? 0 : 400, xf ? -400 : 0);
+  const like = !!$("#like")?.checked;
+  try { const r = await api("/api/assign", { txn: t.id, bucket, like });
+        toast((r.n > 1 ? r.n + " → " : "→ ") + bname(bucket)); }
+  catch (e) { toast("Error: " + e.message); if (fly.c) fly.c.style.cssText = ""; return; }
+  S.queue.splice(pos, 1); if (pos >= S.queue.length) pos = 0;
+  await load();
+}
+
+function skip() { if (!S.queue.length) return; saveNote(); stamp("skip", "✕ Skip", 1);
+  setTimeout(() => fly(-400, 0), 160);
+  setTimeout(() => { pos = (pos + 1) % S.queue.length; render(); }, 320); }
+
+function swipe(card) {
+  const T = 90;                                  // px past which a release acts
+  let x0, y0, dx = 0, dy = 0, on = false, armed = null;
+  const dirOf = () => Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy < 0 ? "up" : "down");
+  card.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button,input,textarea,label,#results")) return;
+    on = true; x0 = e.clientX; y0 = e.clientY; dx = dy = 0; armed = null;
+    card.style.transition = "none"; card.setPointerCapture(e.pointerId);
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (!on) return; dx = e.clientX - x0; dy = e.clientY - y0;
+    card.style.transform = `translate(${dx}px,${dy}px) rotate(${dx / 25}deg)`;
+    const dir = dirOf(), dist = Math.max(Math.abs(dx), Math.abs(dy));
+    if (dir === "down") { stamp("", "", 0); armed = null; return; }   // down does nothing
+    const [kind, text] = action(dir);
+    const now = dist >= T ? dir : null;
+    stamp(kind, text, now ? 1 : Math.min(0.6, dist / T * 0.6));
+    if (now !== armed) { armed = now; if (now && navigator.vibrate) navigator.vibrate(12); }
+  });
+  const end = () => {
+    if (!on) return; on = false; card.style.transition = "";
+    const top = S.queue[pos]?.suggest[0]?.id;
+    if (armed === "right" && top) assign(top);
+    else if (armed === "left") skip();
+    else if (armed === "up") assign("__transfer__");
+    else { card.style.transform = ""; stamp("", "", 0); }
+    dx = dy = 0; armed = null;
+  };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", () => { armed = null; end(); });
+}
+
+document.addEventListener("keydown", (e) => {
+  const t = S.queue[pos]; if (!t || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest?.("input,textarea")) return;     // typing, not shortcuts
+  if ((e.key === "ArrowRight" || e.key === "Enter") && t.suggest[0]) assign(t.suggest[0].id);
+  else if (e.key === "ArrowLeft") skip();
+  else if (e.key === "ArrowUp") assign("__transfer__");
+  else if (/^[1-5]$/.test(e.key) && t.suggest[+e.key - 1]) assign(t.suggest[+e.key - 1].id);
+  else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
+  else if (e.key === "n") { e.preventDefault(); $("#notes").focus(); }
+  else if (e.key === "z") $("#undo").click();
+  else if (e.key === "a" && $("#like")) $("#like").checked = !$("#like").checked;
+  else return;
+});
+
+$("#undo").onclick = async () => {
+  try { await api("/api/undo", {}); toast("Undone"); pos = 0; await load(); } catch (e) { toast(e.message); }
+};
+$("#auto").onclick = async () => {
+  if (!confirm("Accept every transaction whose vendor went to the same single bucket 3+ times before?")) return;
+  try { const r = await api("/api/auto", { min: 3 }); toast(`Auto-accepted ${r.n}`); await load(); }
+  catch (e) { toast(e.message); }
+};
+load();
+</script>
+</body>
+</html>
