@@ -14,4 +14,5 @@ Details in [`web/README.md`](web/README.md).
 
 - **`budget_pie.py`** — An interactive pie-chart explorer for a Buckets `*.buckets` SQLite database, with a tree of bucket groups and tabs for allocations, actual income, and spending.
 - **`venmoToBuckets.py`** — Merges one or more Venmo CSV exports into a deduplicated `buckets.csv` for import.
+- **`bankDiff.py`** — Diffs a bank export (QFX/OFX or CSV) against a Buckets account: lists bank transactions missing from Buckets, and Buckets transactions not in the export (flagging likely doubles). Never writes to the Buckets file.
 - **`usageDirectAppToBucketsFile.sql`** — SQL that converts UsageDirect app-usage time into per-application cost rows for analysis.
