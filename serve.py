@@ -7,18 +7,17 @@ NOTE: the categorizer was never actually used on a real budget. It was only
 tested on throwaway copies. It doesn't support split transactions. Treat it as
 an unfinished experiment.
 
-The pie charts only read. The categorizer never writes to the original file:
-the first time its page is opened it copies
-  "My Budget.buckets"  →  "My Budget (categorized).buckets"
-(reusing that copy on later runs unless --fresh) and every write goes there.
-Open the copy in Buckets to check it, then swap it in yourself.
+The pie charts only read. The categorizer writes straight to the live file,
+so Buckets sees the changes the next time it opens it. Before the first write of
+each server run it saves a backup next to it, "<name>-backup-<timestamp>.buckets". It
+refuses to save while Buckets is running or any other program has the file open.
 
 Suggestions come from history: transactions with the same (normalized)
 payee/memo, ranked by which buckets they went into before.
 
-  ./serve.py ["My Budget.buckets"] [--fresh] [--port 8137] [--bind ::]
+  ./serve.py ["My Budget.buckets"] [--port 8137] [--bind ::]
 """
-import argparse, contextlib, functools, json, os, re, shutil, socket, sqlite3, subprocess, sys, threading
+import argparse, contextlib, json, os, re, socket, sqlite3, subprocess, sys, threading, time
 from collections import Counter, defaultdict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -38,8 +37,35 @@ def die(msg: str) -> None:
     raise Refused(msg)
 
 def buckets_running() -> bool:
-    r = subprocess.run(["pgrep", "-ix", "buckets"], capture_output=True)
-    return r.returncode == 0
+    """Buckets by process name, or its AppImage (whose processes may be named otherwise)."""
+    if subprocess.run(["pgrep", "-ix", "buckets"], capture_output=True).returncode == 0:
+        return True
+    return subprocess.run(["pgrep", "-if", r"buckets.*\.appimage|/\.mount_bucket"],
+                          capture_output=True).returncode == 0
+
+def open_elsewhere(path: str) -> bool:
+    """True if any other process has `path` (or its journal) open. Linux /proc scan."""
+    want = {os.path.realpath(path + suf) for suf in ("", "-journal", "-wal")}
+    me = str(os.getpid())
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid == me:
+            continue
+        try:
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                if os.path.realpath(f"/proc/{pid}/fd/{fd}") in want:
+                    return True
+        except OSError:                      # gone, or not ours to inspect
+            continue
+    return False
+
+def ensure_closed(path: str) -> None:
+    if buckets_running():
+        die("Buckets is running — close it first")
+    if open_elsewhere(path):
+        die(f"another program has {os.path.basename(path)!r} open — close it first")
+    for suf in ("-journal", "-wal"):
+        if os.path.exists(path + suf):
+            die(f"{os.path.basename(path) + suf!r} exists — file may be open or mid-write")
 
 def check_schema(db: sqlite3.Connection) -> None:
     for table, cols in REQUIRED.items():
@@ -194,42 +220,36 @@ class Store:
             c.execute("DELETE FROM categorize_undo WHERE batch = ?", (n,))
             c.execute("COMMIT")
 
-def open_copy(src: str, fresh: bool) -> Store:
-    """Safety checks, then copy src → '<src> (categorized)' and return a Store on the copy."""
+def open_live(src: str) -> Store:
+    """Safety checks, back up src next to itself, and return a Store that writes to src."""
     if not os.path.isfile(src):
         die(f"{src!r} not found")
-    if buckets_running():
-        die("Buckets is running — close it first")
-    root, ext = os.path.splitext(src)
-    dst = f"{root} (categorized){ext}"
-    for p in (src, dst):
-        for suf in ("-journal", "-wal"):
-            if os.path.exists(p + suf):
-                die(f"{p + suf!r} exists — file may be open or mid-write")
-    if os.path.exists(dst) and not fresh:
-        print(f"Categorizer: reusing existing copy {dst}  (--fresh to start over)", flush=True)
-    else:
-        shutil.copy2(src, dst)
-        print(f"Categorizer: copied {src} → {dst}", flush=True)
-    store = Store(dst)
+    ensure_closed(src)
+    root, ext = os.path.splitext(os.path.abspath(src))   # same naming style as Buckets' own backups
+    bak = f"{root}-backup-{time.strftime('%Y-%m-%d-%H%M%S')}{ext}"
+    with contextlib.closing(sqlite3.connect(f"file:{src}?mode=ro", uri=True)) as s, \
+         contextlib.closing(sqlite3.connect(bak)) as d:
+        if s.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            die(f"{src!r} failed integrity_check — not touching it")
+        s.backup(d)                           # consistent snapshot, not a raw byte copy
+    print(f"Categorizer: backed up to {bak}", flush=True)
+    store = Store(src)
     with store.conn() as c:
         check_schema(c)
-        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            die(f"{dst!r} failed integrity_check")
-    print(f"Categorizer: writing ONLY to {dst}", flush=True)
+    print(f"Categorizer: writing to {src}", flush=True)
     return store
 
 class Lazy:
-    """Open the copy on first use, so the pie charts work even while Buckets is open."""
-    def __init__(self, src: str, fresh: bool):
-        self.src, self.fresh, self.store, self.lock = src, fresh, None, threading.Lock()
+    """Back up and open on first use, so the pie charts work even while Buckets is open."""
+    def __init__(self, src: str):
+        self.src, self.store, self.lock = src, None, threading.Lock()
 
     def get(self, writing: bool) -> Store:
         with self.lock:
             if self.store is None:
-                self.store = open_copy(self.src, self.fresh)
-        if writing and buckets_running():
-            die("Buckets is running — close it before saving")
+                self.store = open_live(self.src)
+        if writing:
+            ensure_closed(self.src)            # re-check before every save
         return self.store
 
 def make_handler(lazy: Lazy, webdir: str):
@@ -280,7 +300,6 @@ def make_handler(lazy: Lazy, webdir: str):
 def main() -> None:
     ap = argparse.ArgumentParser(description="Serve the web app (pie charts + categorizer).")
     ap.add_argument("file", nargs="?", default="My Budget.buckets")
-    ap.add_argument("--fresh", action="store_true", help="re-copy the original over an existing copy")
     ap.add_argument("--port", type=int, default=8137)
     ap.add_argument("--bind", default="::1", help="address to listen on (default: %(default)s)")
     args = ap.parse_args()
@@ -288,7 +307,7 @@ def main() -> None:
     webdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if ":" in args.bind else socket.AF_INET
-    srv = Server((args.bind, args.port), make_handler(Lazy(args.file, args.fresh), webdir))
+    srv = Server((args.bind, args.port), make_handler(Lazy(args.file), webdir))
     print("Ctrl-C to stop", flush=True)
     try:
         srv.serve_forever()

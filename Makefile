@@ -8,7 +8,7 @@ FILE ?= ../../My Budget.buckets
 # Serve the web app (pie charts at /, swipe categorizer at /categorize.html).
 # FILE (default "My Budget.buckets") is exposed to the pie app as
 # web/default.buckets so it auto-loads without a manual upload. The categorizer
-# writes ONLY to "<FILE> (categorized).buckets"; pass ARGS=--fresh to re-copy it.
+# writes to FILE itself, after backing it up next to FILE.
 #   make                       # serves "My Budget.buckets"
 #   make FILE="path/to/x.buckets"
 web:

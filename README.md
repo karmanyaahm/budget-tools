@@ -24,13 +24,13 @@ your file never leaves the machine. Details in [`web/README.md`](web/README.md).
     transaction with the same payee and memo in one step.
   - **Notes**: transaction notes are shown and editable; bucket notes show in
     search results.
-  - **Safety**: never writes to the original. The first time the page is opened
-    it checks that Buckets is closed, copies `My Budget.buckets` to
-    `My Budget (categorized).buckets`, and writes only there (`make ARGS=--fresh`
-    to start a new copy). It refuses if Buckets is running or the schema doesn't
-    match. Undo history is kept in a `categorize_undo` table in the copy, so it
-    survives restarts. When done, open the copy in Buckets to check it, then swap
-    it in yourself.
+  - **Safety**: writes straight to the live file, so Buckets sees the changes
+    next time it opens it. The first time the page is opened in each server run,
+    it saves a backup next to the file, `<name>-backup-<timestamp>.buckets`. It refuses to
+    save while Buckets is running, while any other program has the file open, or
+    if the schema doesn't match. Undo history is kept in a `categorize_undo`
+    table in the file, so it survives restarts.
+  - Doesn't support split transactions; skip those and do them in Buckets.
 
 ## Scripts
 
