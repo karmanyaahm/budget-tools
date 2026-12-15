@@ -105,7 +105,11 @@ async function load() {
 }
 
 function render() {
-  $("#count").textContent = `${S.queue.length} left · ${S.file}`;
+  const t0 = S.queue[pos], mo = t0?.date.slice(0, 7);
+  const inMonth = mo ? S.queue.filter((x) => x.date.startsWith(mo)).length : 0;
+  const moName = mo ? new Date(mo + "-15").toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "";
+  $("#count").textContent = mo ? ` ${moName}: ${inMonth} left · ${S.queue.length} total` : " 0 left";
+  $("#count").title = S.file;
   $("#undo").disabled = !S.undo;
   const t = S.queue[pos];
   if (!t) { $("#stage").innerHTML = `<div class="done">All caught up.<br>Open the copy in Buckets to check it.</div>`; return; }

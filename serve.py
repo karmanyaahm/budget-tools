@@ -3,6 +3,10 @@
 serve.py — local server for the web app: the pie-chart explorer (/) and the
 swipe categorizer (/categorize.html).
 
+NOTE: the categorizer was never actually used on a real budget. It was only
+tested on throwaway copies. It doesn't support split transactions. Treat it as
+an unfinished experiment.
+
 The pie charts only read. The categorizer never writes to the original file:
 the first time its page is opened it copies
   "My Budget.buckets"  →  "My Budget (categorized).buckets"
@@ -104,7 +108,7 @@ class Store:
             queue = []
             for r in c.execute("SELECT t.id, substr(t.posted,1,10) AS date, t.payee, t.memo, "
                                "COALESCE(t.notes, '') AS notes, "
-                               "t.amount, a.name AS account " + UNCAT + " ORDER BY t.posted DESC"):
+                               "t.amount, a.name AS account " + UNCAT + " ORDER BY substr(t.posted,1,7) DESC, t.posted ASC"):  # newest month first, oldest→newest within it
                 h = hist.get(vendor_key(r["payee"], r["memo"]), Counter())
                 queue.append({**dict(r), "same": same_key(r["payee"], r["memo"]), "suggest": [
                     {"id": b, "n": n} for b, n in h.most_common(5)]})

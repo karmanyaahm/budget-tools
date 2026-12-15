@@ -1,6 +1,6 @@
 PORT ?= 8137
 HOST ?= buckets.localhost
-FILE ?= My Budget.buckets
+FILE ?= ../../My Budget.buckets
 
 .DEFAULT_GOAL := web
 .PHONY: web categorize clean
