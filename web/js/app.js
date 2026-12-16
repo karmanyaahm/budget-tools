@@ -1,6 +1,6 @@
 // Orchestrator: load DB -> colors -> tabs -> date bar -> render tree + pie.
 import { METRICS, NOGROUP, OTHER, buildGroups, fmtMoney, ytd, scopeKey } from "./model.js";
-import { openDatabase, fetchBucketTotals, fetchQuietData, dataYearSpan } from "./db.js";
+import { openDatabase, fetchBucketTotals, fetchQuietData, dataYearSpan, fetchBucketTxns } from "./db.js";
 import { renderStreaks } from "./streaks.js";
 import { buildColorMap } from "./colors.js";
 import { loadState, saveState, getScope, getOtherPct, setOtherPct, bucketEnabled } from "./state.js";
@@ -49,6 +49,7 @@ async function useBytes(bytes, label) {
   buildTabs();
   pie = new PieView($("pie"), colorMap);
   pie.onHover = onSliceHover;
+  pie.onClick = openTxns;
   $("status").textContent = label ? `Loaded ${label}` : "Loaded";
   $("app").classList.remove("hidden");
   $("dropHint").classList.add("hidden");
@@ -78,6 +79,7 @@ function buildTabs() {
       activeIdx = i; state.tab = i; saveState(state);
       [...tabs.children].forEach((c, j) => c.classList.toggle("active", j === i));
       renderActive();
+      renderTxns(); // allocations vs bank txns follows the tab
     });
     tabs.append(b);
   });
@@ -91,6 +93,7 @@ function reload(start, end) {
   spanText = (start || end) ? `${start || "…"} → ${end || "…"}` : "all time";
   if (datebar) datebar.setStatus(spanText);
   renderActive();
+  renderTxns();
 }
 
 const isStreaks = () => TABS[activeIdx].key === STREAKS_KEY;
@@ -124,6 +127,7 @@ function renderActive() {
       saveState(state);
       if (!opts || !opts.treeOnly) recomputeChart();
     },
+    onOpen: openTxns,
   });
   recomputeChart();
 }
@@ -195,6 +199,138 @@ function onSliceHover(colorKey) {
     if (g) for (const b of g.buckets) set.add("bucket:" + b.id);
   }
   tree.highlight(set);
+}
+
+// ---------- transaction list (click a tree label or pie slice) ----------
+let txnKey = null;
+let txnRows = [];
+
+function bucketsFor(colorKey) {
+  if (colorKey === OTHER) return [...currentOtherized].flatMap(bucketsFor);
+  if (colorKey.startsWith("bucket:")) {
+    for (const g of currentGroups) for (const b of g.buckets) if ("bucket:" + b.id === colorKey) return [b.id];
+    return [];
+  }
+  const g = currentGroups.find((x) => "group:" + x.key === colorKey);
+  if (!g) return [];
+  // A combined group slice only counts its ticked buckets.
+  const mk = TABS[activeIdx].key;
+  return g.buckets.filter((b) => bucketEnabled(currentScope, mk, b.id)).map((b) => b.id);
+}
+
+function nameFor(colorKey) {
+  if (colorKey === OTHER) return "Other";
+  for (const g of currentGroups) {
+    if ("group:" + g.key === colorKey) return g.name;
+    const b = g.buckets.find((x) => "bucket:" + x.id === colorKey);
+    if (b) return `${b.name} (${g.name})`;
+  }
+  return "";
+}
+
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const fmtCents = (c) => (c < 0 ? "−$" : "+$") + (Math.abs(c) / 100).toFixed(2);
+
+// Tab-separated with a header row, so it pastes straight into a spreadsheet.
+async function copyTxns() {
+  const clean = (t) => String(t ?? "").replace(/[\t\r\n]+/g, " ").trim();
+  const lines = [["Date", "Amount", "Payee", "Bucket", "Account", "Notes"].join("\t")];
+  for (const r of txnRows) {
+    lines.push([r.d, (r.amount / 100).toFixed(2), r.what,
+                r.bname, r.acct, r.notes].map(clean).join("\t"));
+  }
+  const text = lines.join("\n") + "\n";
+  const btn = $("txnCopy");
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // navigator.clipboard needs a secure context (not plain-http LAN IPs)
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.append(ta); ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  btn.textContent = `Copied ${txnRows.length}`;
+  setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+}
+
+function openTxns(colorKey) {
+  txnKey = colorKey;
+  renderTxns();
+}
+
+// Columns: [key, header, default width px]. Widths are draggable and saved.
+const TXN_COLS = [["d", "Date", 88], ["amt", "Amount", 82], ["what", "Payee", 220],
+                  ["bname", "Bucket", 130], ["acct", "Account", 120], ["notes", "Notes", 220]];
+const txnLayout = JSON.parse(localStorage.getItem("txnLayout") || "{}");
+const saveLayout = () => localStorage.setItem("txnLayout", JSON.stringify(txnLayout));
+txnLayout.cols ||= {};
+
+// table-layout:fixed only honors <col> widths if the table width is their sum.
+function fitTxnTable() {
+  const sum = [...$("txnCols").children].reduce((a, c) => a + parseFloat(c.style.width), 0);
+  $("txnCols").closest("table").style.width = sum + "px";
+}
+
+function buildTxnHead(multi) {
+  const cols = TXN_COLS.filter(([k]) => multi || k !== "bname");
+  $("txnCols").innerHTML = cols.map(([k, , w]) => `<col data-k="${k}" style="width:${txnLayout.cols[k] || w}px">`).join("");
+  $("txnHead").innerHTML = cols.map(([k, h]) => `<th data-k="${k}">${h}<span class="colgrip"></span></th>`).join("");
+  for (const th of $("txnHead").children) {
+    th.querySelector(".colgrip").addEventListener("pointerdown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const k = th.dataset.k, col = $("txnCols").querySelector(`[data-k="${k}"]`);
+      const x0 = e.clientX, w0 = parseFloat(col.style.width);
+      const move = (ev) => { col.style.width = Math.max(40, w0 + ev.clientX - x0) + "px"; fitTxnTable(); };
+      const up = () => {
+        txnLayout.cols[k] = parseFloat(col.style.width); saveLayout();
+        removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+      };
+      addEventListener("pointermove", move); addEventListener("pointerup", up);
+    });
+  }
+  fitTxnTable();
+  return cols;
+}
+
+function renderTxns() {
+  const panel = $("txnPanel");
+  if (!txnKey || !db) { panel.classList.add("hidden"); return; }
+  const ids = bucketsFor(txnKey);
+  const [start, end] = state.range || [null, null];
+  const kind = TABS[activeIdx].key === "alloc_in" ? "alloc" : "txn";
+  const rows = fetchBucketTxns(db, ids, { start, end, kind, includeTransfers: state.includeTransfers });
+  txnRows = rows;
+  const out = rows.reduce((a, r) => a + (r.amount < 0 ? -r.amount : 0), 0);
+  const inn = rows.reduce((a, r) => a + (r.amount > 0 ? r.amount : 0), 0);
+  $("txnTitle").textContent = nameFor(txnKey);
+  $("txnSub").textContent = `${spanText} · ${rows.length} ${kind === "alloc" ? "allocations" : "transactions"} · out ${fmtMoney(out)} · in ${fmtMoney(inn)}`;
+  const cols = buildTxnHead(ids.length > 1);
+  const cell = (r, k) => {
+    if (k === "amt") return `<td class="amt ${r.amount < 0 ? "neg" : "pos"}">${fmtCents(r.amount)}</td>`;
+    const v = r[k] || "";
+    return `<td class="${k}" title="${esc(v)}">${esc(v)}</td>`;
+  };
+  $("txnBody").innerHTML = rows.length
+    ? rows.map((r) => `<tr>${cols.map(([k]) => cell(r, k)).join("")}</tr>`).join("")
+    : `<tr><td colspan="${cols.length}" class="empty">No transactions in this range.</td></tr>`;
+  if (txnLayout.width) panel.style.width = txnLayout.width + "px";
+  panel.classList.remove("hidden");
+}
+
+// Drag the panel's left edge to resize it.
+function wireTxnGrip() {
+  $("txnGrip").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const panel = $("txnPanel");
+    const move = (ev) => { panel.style.width = Math.max(320, Math.min(innerWidth, innerWidth - ev.clientX)) + "px"; };
+    const up = () => {
+      txnLayout.width = parseFloat(panel.style.width); saveLayout();
+      removeEventListener("pointermove", move); removeEventListener("pointerup", up);
+    };
+    addEventListener("pointermove", move); addEventListener("pointerup", up);
+  });
 }
 
 // Step the "Other" target by one category:
@@ -291,6 +427,10 @@ function init() {
     tryReconnect();
   }
   wireTreeButtons();
+  $("txnClose").addEventListener("click", () => { txnKey = null; renderTxns(); });
+  $("txnCopy").addEventListener("click", copyTxns);
+  wireTxnGrip();
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && txnKey) { txnKey = null; renderTxns(); } });
 }
 
 init();

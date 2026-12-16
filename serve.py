@@ -9,7 +9,8 @@ an unfinished experiment.
 
 The pie charts only read. The categorizer writes straight to the live file,
 so Buckets sees the changes the next time it opens it. Before the first write of
-each server run it saves a backup next to it, "<name>-backup-<timestamp>.buckets". It
+each server run it saves a backup to a "backups" folder next to it,
+"backups/<name>-backup-<timestamp>.buckets". It
 refuses to save while Buckets is running or any other program has the file open.
 
 Suggestions come from history: transactions with the same (normalized)
@@ -304,12 +305,14 @@ class Store:
             return [r["txn_id"] for r in rows]
 
 def open_live(src: str) -> Store:
-    """Safety checks, back up src next to itself, and return a Store that writes to src."""
+    """Safety checks, back up src into backups/ beside it, and return a Store that writes to src."""
     if not os.path.isfile(src):
         die(f"{src!r} not found")
     ensure_closed(src)
-    root, ext = os.path.splitext(os.path.abspath(src))   # same naming style as Buckets' own backups
-    bak = f"{root}-backup-{time.strftime('%Y-%m-%d-%H%M%S')}{ext}"
+    folder, name = os.path.split(os.path.abspath(src))
+    root, ext = os.path.splitext(name)                    # same naming style as Buckets' own backups
+    os.makedirs(os.path.join(folder, "backups"), exist_ok=True)
+    bak = os.path.join(folder, "backups", f"{root}-backup-{time.strftime('%Y-%m-%d-%H%M%S')}{ext}")
     with contextlib.closing(sqlite3.connect(f"file:{src}?mode=ro", uri=True)) as s, \
          contextlib.closing(sqlite3.connect(bak)) as d:
         if s.execute("PRAGMA integrity_check").fetchone()[0] != "ok":

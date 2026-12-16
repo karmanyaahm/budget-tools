@@ -37,7 +37,7 @@
           <button id="combineAll" class="btn">Combine all</button>
           <button id="splitAll" class="btn">Split all</button>
           <div class="treelegend">
-            ▶ open · ☑ = one slice (untick to split) · untick a bucket to exclude
+            ▶ open · ☑ = one slice (untick to split) · untick a bucket to exclude · click a name (or slice) for its transactions
           </div>
         </div>
         <div id="tree"></div>
@@ -53,6 +53,21 @@
       <section id="streaksPanel" class="hidden"></section>
     </div>
   </div>
+
+  <aside id="txnPanel" class="hidden">
+    <div id="txnGrip" title="Drag to resize"></div>
+    <div class="txnhead">
+      <div>
+        <h3 id="txnTitle"></h3>
+        <div id="txnSub" class="sub"></div>
+      </div>
+      <span>
+        <button id="txnCopy" class="btn" title="Copy as tab-separated rows (pastes into a spreadsheet)">Copy</button>
+        <button id="txnClose" class="btn" title="Close (Esc)">✕</button>
+      </span>
+    </div>
+    <div class="txnscroll"><table><colgroup id="txnCols"></colgroup><thead><tr id="txnHead"></tr></thead><tbody id="txnBody"></tbody></table></div>
+  </aside>
 
   <script type="module" src="js/app.js"></script>
 </body>

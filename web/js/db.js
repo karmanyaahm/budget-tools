@@ -125,3 +125,39 @@ export function fetchBucketTotals(db, { start, end, includeTransfers } = {}) {
   stmt.free();
   return out;
 }
+
+// Every bucket_transaction row for the given buckets in [start, end], newest
+// first, with the bank txn's payee/memo/account when there is one.
+// kind "alloc": budget allocations only (no account_trans_id; bucket-to-bucket
+// transfers only with includeTransfers, matching the Allocations pie).
+// kind "txn" (default): real bank transactions only.
+export function fetchBucketTxns(db, bucketIds, { start, end, kind = "txn", includeTransfers } = {}) {
+  if (!bucketIds.length) return [];
+  const params = {};
+  const ids = bucketIds.map((id, i) => { params[`$b${i}`] = id; return `$b${i}`; });
+  const where = [`bt.bucket_id IN (${ids.join(",")})`];
+  if (start) { where.push("bt.posted >= $start"); params.$start = start; }
+  if (end) { where.push("bt.posted < $end"); params.$end = end + " 99"; }
+  if (kind === "alloc") {
+    where.push("bt.account_trans_id IS NULL");
+    if (!includeTransfers) where.push("COALESCE(bt.transfer, 0) = 0");
+  } else {
+    where.push("bt.account_trans_id IS NOT NULL");
+  }
+  const stmt = db.prepare(`
+    SELECT substr(bt.posted,1,10) AS d, bt.amount, bt.bucket_id AS bid, b.name AS bname,
+           COALESCE(NULLIF(at.payee,''), NULLIF(at.memo,''), NULLIF(bt.memo,''), '') AS what,
+           a.name AS acct, COALESCE(NULLIF(bt.notes,''), at.notes, '') AS notes,
+           bt.account_trans_id IS NULL AS alloc
+    FROM bucket_transaction bt
+    JOIN bucket b ON b.id = bt.bucket_id
+    LEFT JOIN account_transaction at ON at.id = bt.account_trans_id
+    LEFT JOIN account a ON a.id = at.account_id
+    WHERE ${where.join(" AND ")}
+    ORDER BY bt.posted DESC, bt.id DESC`);
+  stmt.bind(params);
+  const out = [];
+  while (stmt.step()) out.push(stmt.getAsObject());
+  stmt.free();
+  return out;
+}

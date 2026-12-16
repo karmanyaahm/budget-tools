@@ -118,3 +118,34 @@ body {
 .runrow { display: flex; justify-content: space-between; padding: 2px 6px;
   font-variant-numeric: tabular-nums; }
 .runrow .runlen { color: inherit; opacity: 0.75; }
+
+/* transaction list drawer */
+.label.link { cursor: pointer; }
+.label.link:hover { text-decoration: underline; }
+#txnPanel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(900px, 100vw); z-index: 10;
+  background: #fff; border-left: 1px solid #ddd; box-shadow: -6px 0 18px rgba(0,0,0,.12);
+  display: flex; flex-direction: column; padding: 12px 14px; gap: 6px;
+}
+#txnGrip { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; touch-action: none; }
+#txnGrip:hover { background: rgba(37,99,199,.2); }
+.txnhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.txnhead h3 { margin: 0; font-size: 16px; }
+#txnPanel .sub { color: #555; font-size: 12px; }
+.txnscroll { overflow: auto; flex: 1 1 auto; border-top: 1px solid #eee; }
+#txnPanel table { border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+#txnPanel th { position: sticky; top: 0; background: #f7f7f7; text-align: left; font-weight: 600;
+  padding: 4px 6px; border-bottom: 1px solid #ddd; white-space: nowrap; overflow: hidden; }
+#txnPanel th .colgrip { position: absolute; right: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; touch-action: none; }
+#txnPanel th .colgrip:hover { background: rgba(37,99,199,.3); }
+#txnPanel td { padding: 3px 6px; border-bottom: 1px solid #f2f2f2;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#txnPanel td.d, #txnPanel td.amt { font-variant-numeric: tabular-nums; }
+#txnPanel td.amt { text-align: right; }
+#txnPanel td.neg { color: #b42318; }
+#txnPanel td.pos { color: #18794e; }
+#txnPanel td.acct, #txnPanel td.bname { color: #777; font-size: 12px; }
+#txnPanel td.notes { color: #666; font-style: italic; }
+#txnPanel tr.alloc { color: #888; }
+#txnPanel tbody tr:hover { background: #f6f9ff; }
+#txnPanel .empty { color: #888; text-align: center; padding: 16px; }

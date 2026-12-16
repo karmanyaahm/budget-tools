@@ -41,6 +41,13 @@ so the File System Access API still works.
   chart is merged into one "Other" slice. The **+** button absorbs the smallest
   visible category; **−** releases the largest hidden one. `0` = off. Otherized
   rows are greyed in the tree.
+- **Transactions**: click a bucket or group name in the tree (or a pie slice) to
+  open a side panel listing its bank transactions in the current date range
+  (date · amount · payee · account · notes), with in/out totals. Rows stay one
+  line (hover a cell for the full text); drag a column header's right edge or the
+  panel's left edge to resize — widths are remembered. On the
+  Allocations tab it lists allocations instead; **Copy** puts the whole list on the
+  clipboard as tab-separated rows (pastes into a spreadsheet); Esc or ✕ closes it.
 - **Date bar**: Start/End Y-M-D (start day = 01 auto-fills the month end),
   debounced auto-apply, presets (This/Last month, YTD, All time), ◀/▶ month nav,
   per-year buttons.

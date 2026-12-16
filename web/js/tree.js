@@ -5,7 +5,8 @@ import { rgbCss } from "./colors.js";
 
 export class TreeView {
   // onChange() is called after any toggle that affects the chart.
-  constructor(container, { groups, scope, metricKey, colorMap, grandTotal, onChange }) {
+  constructor(container, { groups, scope, metricKey, colorMap, grandTotal, onChange, onOpen }) {
+    this.onOpen = onOpen; // (colorKey) => void: click a label to list its txns
     this.container = container;
     this.groups = groups;
     this.scope = scope;
@@ -23,6 +24,13 @@ export class TreeView {
     sw.className = "swatch";
     sw.style.background = rgbCss(this.colorMap.get(colorKey) || [150, 150, 150]);
     return sw;
+  }
+
+  _clickable(el, colorKey) {
+    if (!this.onOpen) return;
+    el.classList.add("link");
+    el.title = "Show transactions";
+    el.addEventListener("click", () => this.onOpen(colorKey));
   }
 
   _build() {
@@ -53,6 +61,7 @@ export class TreeView {
       label.className = "label";
       label.textContent = `${g.name}  ${fmtMoney(g.total)} · ${gpct.toFixed(0)}%`;
       this.rowLabels.set("group:" + g.key, label);
+      this._clickable(label, "group:" + g.key);
 
       row.append(arrow, cb, this._swatch("group:" + g.key), label);
       this.rowEls.set("group:" + g.key, row);
@@ -73,6 +82,7 @@ export class TreeView {
         blabel.className = "label";
         blabel.textContent = `${b.name}  ${fmtMoney(b.val)} · ${bpct.toFixed(0)}%`;
         this.rowLabels.set("bucket:" + b.id, blabel);
+        this._clickable(blabel, "bucket:" + b.id);
         brow.append(bcb, this._swatch("bucket:" + b.id), blabel);
         this.rowEls.set("bucket:" + b.id, brow);
         child.append(brow);

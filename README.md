@@ -26,7 +26,8 @@ your file never leaves the machine. Details in [`web/README.md`](web/README.md).
     search results.
   - **Safety**: writes straight to the live file, so Buckets sees the changes
     next time it opens it. The first time the page is opened in each server run,
-    it saves a backup next to the file, `<name>-backup-<timestamp>.buckets`. It refuses to
+    it saves a backup to a `backups/` folder next to the file,
+    `backups/<name>-backup-<timestamp>.buckets`. It refuses to
     save while Buckets is running, while any other program has the file open, or
     if the schema doesn't match. Undo history is kept in a `categorize_undo`
     table in the file, so it survives restarts.

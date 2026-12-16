@@ -111,6 +111,7 @@ export class PieView {
     this.colorMap = colorMap;
     this.chart = null;
     this.onHover = null;   // (colorKey|null) => void
+    this.onClick = null;   // (colorKey) => void
     this._slices = [];
     canvas.addEventListener("mouseleave", () => { if (this.onHover) this.onHover(null); });
   }
@@ -143,6 +144,10 @@ export class PieView {
         responsive: true,
         maintainAspectRatio: false,
         animation: false,
+        onClick: (e, active) => {
+          const ck = active.length ? (this._slices[active[0].index] || {}).colorKey : null;
+          if (ck && this.onClick) this.onClick(ck);
+        },
         onHover: (e, active) => {
           if (!this.onHover) return;
           const ck = active.length ? (this._slices[active[0].index] || {}).colorKey : null;
